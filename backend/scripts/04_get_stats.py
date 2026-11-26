@@ -4,10 +4,6 @@
 # En este script, utilizamos los datos a nivel de manzana para generar las
 # distintas estadísticas que se visualizarán en la aplicación (con distintas
 # resoluciones) y se disponibilizarán para su descarga.
-#
-# **IMPORTANTE**: actualmente los datos a nivel de celda H3 (comuna y
-# conurbación) solamente se encuentran disponibles para la tabla de personas,
-# no viviendas ni hogares.
 
 # %%
 from pathlib import Path

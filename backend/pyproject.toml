@@ -16,7 +16,10 @@ dependencies = [
 
 [dependency-groups]
 datagen = [
+    "google-cloud-storage>=3.17.2",
     "h3>=4.5.0",
+    "rasterio>=1.5.2",
+    "s2geometry>=0.14.0",
     "tobler>=0.14.0",
     "tqdm>=4.70.1",
 ]

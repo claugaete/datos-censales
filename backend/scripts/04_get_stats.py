@@ -11,24 +11,25 @@ from pathlib import Path
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import rasterio
+from rasterio.mask import mask
 from scipy.sparse import csr_array
-from tobler.area_weighted import area_interpolate
-from tobler.area_weighted.area_interpolate import _area_tables_binning
+from shapely.geometry import box
 from tobler.util import h3fy
-from tqdm import tqdm
+from tqdm.auto import tqdm
 
 try:
     DATA_PATH = Path(__file__).resolve().parent.parent / "data"
 except NameError:
     DATA_PATH = Path("..") / "data"
-    
+
 TABLES = ("personas", "hogares", "viviendas")
 
+BUILDINGS_DATA_PATH = DATA_PATH / "raw" / "buildings"
 CENSO_DATA_PATH = DATA_PATH / "interim" / "censo"
 MASKS_DATA_PATH = DATA_PATH / "interim" / "masking"
 STATS_DATA_PATH = DATA_PATH / "processed" / "stats"
 
-STATS_DATA_PATH.mkdir(exist_ok=True)
 for table in TABLES:
     (STATS_DATA_PATH / "cruces_h3" / table).mkdir(exist_ok=True)
     (STATS_DATA_PATH / "cruces_conurbacion" / table).mkdir(exist_ok=True)
@@ -52,6 +53,79 @@ manzent = pd.concat([manzanas, entidades])
 limites_urbanos = gpd.read_parquet(
     CENSO_DATA_PATH / "Cartografia_censo2024_Pais_Limite_Urbano.parquet"
 )
+
+
+# %% [markdown]
+# ## Funciones de cambio de soporte
+
+# %%
+tif_gdfs = []
+for tif_path in BUILDINGS_DATA_PATH.glob("*.tif"):
+    with rasterio.open(tif_path) as src:
+        partial_tif_gdf = gpd.GeoDataFrame(
+            {"tif_name": [tif_path.name], "geometry": [box(*src.bounds)]},
+            crs=src.crs,
+        )
+        tif_gdfs.append(partial_tif_gdf.to_crs(4326))
+
+tif_gdf = gpd.GeoDataFrame(pd.concat(tif_gdfs))
+
+
+# %%
+def height_aware_area_binning(
+    source_gdf: gpd.GeoDataFrame, target_gdf: gpd.GeoDataFrame
+) -> csr_array:
+
+    overlayed = (
+        source_gdf.reset_index()
+        .dropna(subset="geometry")
+        .overlay(target_gdf.reset_index())
+        .to_crs(4326)
+        .overlay(tif_gdf)
+    )[lambda gdf: gdf.geom_type.isin(["Polygon", "MultiPolygon"])]
+
+    pbar = tqdm(total=len(overlayed), leave=False)
+
+    def process_tif_group(tif_name: str, rows: gpd.GeoDataFrame) -> pd.Series:
+        with rasterio.open(BUILDINGS_DATA_PATH / tif_name) as src:
+            results = {}
+            rows = rows.to_crs(src.crs)
+            for idx, row in rows.iterrows():
+                # no se por qué, pero a veces la geometría no intersecta con
+                # el raster aunque sí intersecta con la bounding box
+                if not row["geometry"].intersects(box(*src.bounds)):
+                    continue
+                clipped, _ = mask(src, [row["geometry"]], crop=True)
+                height_band = clipped[1]
+                mask_band = clipped[2]
+                valid = mask_band > 0.5
+                results[idx] = np.sum(height_band[valid])
+                pbar.update()
+        return results
+
+    weights = {}
+    for tif_name, group in overlayed.groupby("tif_name"):
+        weights.update(process_tif_group(tif_name, group))
+    overlayed["weight"] = pd.Series(weights)
+
+    pbar.n = pbar.total
+    pbar.refresh()
+    pbar.close()
+
+    weights = csr_array(
+        overlayed.groupby(["MANZENT", "hex_id"])["weight"]
+        .sum()
+        .reset_index()
+        .pivot(columns="hex_id", index="MANZENT", values="weight")
+        .reindex(index=source_gdf.index, columns=target_gdf.index)
+        .fillna(0)
+    )
+
+    # normalizamos pesos (cada manzana se divide por su área total)
+    totals = np.repeat(weights.sum(axis=1), np.diff(weights.indptr))
+    np.divide(weights.data, totals, out=weights.data, where=totals != 0)
+
+    return weights
 
 
 # %% [markdown]
@@ -154,56 +228,47 @@ H3_RESOLUTION_COMUNA = 10
 # edificios en cada manzana.
 
 # %% [markdown]
-# ### Área y población por celda
-
-# %%
-all_stats_h3: dict[str, pd.DataFrame] = {}
-
-for comuna, comuna_gdf in tqdm(manzanas.groupby("COMUNA")):
-    masked_geom = gpd.read_parquet(MASKS_DATA_PATH / f"{comuna}.parquet")
-    comuna_stats_gdf = gpd.GeoDataFrame(
-        comuna_gdf[["n_per", "n_hog", "n_vp"]].rename(
-            columns={"n_per": "poblacion", "n_hog": "hogares", "n_vp": "viviendas"}
-        ),
-        geometry=masked_geom.geometry,
-    ).to_crs(5361)
-
-    lu = limites_urbanos[limites_urbanos["COMUNA"] == comuna]
-    if len(lu) == 0:
-        continue
-
-    h3_geoms: gpd.GeoDataFrame = h3fy(
-        lu,
-        resolution=H3_RESOLUTION_COMUNA,
-    ).to_crs(5361)
-    h3_gdf: gpd.GeoDataFrame = area_interpolate(
-        source_df=comuna_stats_gdf,
-        target_df=h3_geoms,
-        extensive_variables=["poblacion", "hogares", "viviendas"],
-        allocate_total=False,
-        fill_nan="median",
-    ).assign(area=h3_geoms.area / 1_000_000, COMUNA=comuna)
-    all_stats_h3[comuna] = h3_gdf.drop(columns="geometry")
-
-# %%
-all_stats_h3_df = pd.concat(all_stats_h3.values())
-all_stats_h3_df.to_csv(STATS_DATA_PATH / "h3_comuna.csv")
-
-# %%
-all_stats_h3_df.sample(10)
-
-# %% [markdown]
 # ### Cruces por celda
 
 # %%
 comunas_cuts = limites_urbanos[["COMUNA", "CUT"]].drop_duplicates().values
 
 # %%
-for table in TABLES:
-    with tqdm(comunas_cuts) as pbar:
-        for comuna, cut in pbar:
-            pbar.set_description(comuna)
+all_stats_h3: dict[str, pd.DataFrame] = {}
 
+with tqdm(comunas_cuts) as pbar:
+    for comuna, cut in pbar:
+        pbar.set_description(comuna)
+
+        comuna_stats_df = manzanas.loc[
+            manzanas["CUT"] == cut, ["n_per", "n_hog", "n_vp"]
+        ].rename(
+            columns={"n_per": "poblacion", "n_hog": "hogares", "n_vp": "viviendas"}
+        )
+        valid_manzents = comuna_stats_df.index
+
+        # obtenemos matriz de pesos (n_manzent filas x n_h3 columnas)
+        manzent_geoms = (
+            gpd.read_parquet(MASKS_DATA_PATH / f"{comuna}.parquet")
+            .to_crs(5361)
+            .reindex(valid_manzents)
+        )
+        h3_geoms: gpd.GeoDataFrame = h3fy(
+            limites_urbanos[limites_urbanos["CUT"] == cut],
+            resolution=H3_RESOLUTION_COMUNA,
+        ).to_crs(5361)
+        weights: csr_array = height_aware_area_binning(manzent_geoms, h3_geoms)
+
+        # obtenemos datos generales de la comuna
+        h3_stats_df = pd.DataFrame(
+            weights.T @ comuna_stats_df.values,
+            index=h3_geoms.index,
+            columns=comuna_stats_df.columns,
+        ).assign(area=h3_geoms.area / 1_000_000, COMUNA=comuna)
+        all_stats_h3[comuna] = h3_stats_df
+
+        # obtenemos datos para cada tabla
+        for table in TABLES:
             # obtenemos datos a nivel de manzent (n_vars filas x n_manzent columnas)
             try:
                 conteo_df = pd.read_parquet(
@@ -211,27 +276,15 @@ for table in TABLES:
                 )
             except FileNotFoundError:
                 continue
-            conteo_pivot = conteo_df.pivot(
-                index=["var1", "cat1", "var2", "cat2"],
-                columns="MANZENT",
-                values="conteo",
+            conteo_pivot = (
+                conteo_df.pivot(
+                    index=["var1", "cat1", "var2", "cat2"],
+                    columns="MANZENT",
+                    values="conteo",
+                )
+                .reindex(columns=valid_manzents)
+                .fillna(0)
             )
-
-            # obtenemos matriz de pesos (n_manzent filas x n_h3 columnas)
-            manzent_geoms = (
-                gpd.read_parquet(MASKS_DATA_PATH / f"{comuna}.parquet")
-                .to_crs(5361)
-                .reindex(conteo_pivot.columns)
-            )
-
-            h3_geoms: gpd.GeoDataFrame = h3fy(
-                limites_urbanos[limites_urbanos["CUT"] == cut],
-                resolution=H3_RESOLUTION_COMUNA,
-            ).to_crs(5361)
-            weights: csr_array = _area_tables_binning(manzent_geoms, h3_geoms, "auto")
-            # normalizamos pesos (cada manzana se divide por su área total)
-            areas = np.repeat(manzent_geoms.area.values, np.diff(weights.indptr))
-            np.divide(weights.data, areas, out=weights.data, where=areas != 0)
 
             # multiplicamos para obtener datos a nivel de celda
             # (n_vars filas x n_h3 columnas)
@@ -252,6 +305,13 @@ for table in TABLES:
                 STATS_DATA_PATH / "cruces_h3" / table / f"cruces_{cut}.parquet"
             )
 
+# %%
+all_stats_h3_df = pd.concat(all_stats_h3.values())
+all_stats_h3_df.to_csv(STATS_DATA_PATH / "h3_comuna.csv")
+
+# %%
+all_stats_h3_df.sample(10)
+
 # %% [markdown]
 # ## Generación de estadísticas para conurbaciones
 
@@ -259,10 +319,13 @@ for table in TABLES:
 H3_RESOLUTION_CONURBACION = 9
 
 # %% [markdown]
-# ### Área y población por celda
+# ### Área y población por celda (+ guardado de matrices de pesos)
 
 # %%
 all_stats_conurbacion: dict[str, pd.DataFrame] = {}
+conurbacion_weights: dict[tuple[str, str], csr_array] = {}
+conurbacion_manzents: dict[tuple[str, str], list[int]] = {}
+conurbacion_hex_ids: dict[tuple[str, str], list[str]] = {}
 
 for conurbacion, group in tqdm(limites_urbanos.groupby("CONURBACION")):
     h3_geoms: gpd.GeoDataFrame = h3fy(
@@ -282,24 +345,36 @@ for conurbacion, group in tqdm(limites_urbanos.groupby("CONURBACION")):
     )
 
     for comuna in tqdm(group["COMUNA"].values, leave=False, desc=conurbacion):
-        stats_gdf = manzanas[manzanas["COMUNA"] == comuna][
-            ["n_per", "n_hog", "n_vp", "geometry"]
-        ].rename(
-            columns={"n_per": "poblacion", "n_hog": "hogares", "n_vp": "viviendas"}
+        # obtenemos matriz de pesos (n_manzent filas x n_h3 columnas)
+        manzana_geoms = gpd.read_parquet(MASKS_DATA_PATH / f"{comuna}.parquet").to_crs(
+            5361
         )
-        stats_gdf.geometry = gpd.read_parquet(
-            MASKS_DATA_PATH / f"{comuna}.parquet"
-        ).geometry.to_crs(5361)
-        h3_gdf: gpd.GeoDataFrame = area_interpolate(
-            source_df=stats_gdf,
-            target_df=h3_geoms,
-            extensive_variables=["poblacion", "hogares", "viviendas"],
-            allocate_total=False,
-            fill_nan="median",
+        weights: csr_array = height_aware_area_binning(manzana_geoms, h3_geoms)
+
+        # obtenemos datos a nivel de manzana
+        stats_df = (
+            manzanas.loc[manzanas["COMUNA"] == comuna, ["n_per", "n_hog", "n_vp"]]
+            .rename(
+                columns={"n_per": "poblacion", "n_hog": "hogares", "n_vp": "viviendas"}
+            )
+            .reindex(manzana_geoms.index)
+            .fillna(0)
         )
-        stats_sum[["poblacion", "hogares", "viviendas"]] += h3_gdf[
+
+        # generamos datos a nivel de celda H3
+        h3_stats_df = pd.DataFrame(
+            weights.T @ stats_df.values,
+            index=h3_geoms.index,
+            columns=stats_df.columns,
+        ).assign(area=h3_geoms.area / 1_000_000, COMUNA=comuna)
+        stats_sum[["poblacion", "hogares", "viviendas"]] += h3_stats_df[
             ["poblacion", "hogares", "viviendas"]
         ]
+
+        # guardamos info (para los cruces de las demás tablas)
+        conurbacion_weights[(conurbacion, comuna)] = weights
+        conurbacion_manzents[(conurbacion, comuna)] = manzana_geoms.index
+        conurbacion_hex_ids[(conurbacion, comuna)] = h3_geoms.index
 
     all_stats_conurbacion[conurbacion] = stats_sum
 
@@ -314,16 +389,8 @@ all_stats_conurbacion_df.sample(10)
 # ### Cruces por celda
 
 # %%
-from tqdm.auto import tqdm
-
-# %%
 for table in TABLES:
     for conurbacion, group in tqdm(limites_urbanos.groupby("CONURBACION")):
-        h3_geoms: gpd.GeoDataFrame = h3fy(
-            group,
-            resolution=H3_RESOLUTION_CONURBACION,
-        ).to_crs(5361)
-
         conteos_sum = None
 
         for comuna, cut in tqdm(
@@ -336,29 +403,24 @@ for table in TABLES:
                 )
             except FileNotFoundError:
                 continue
-            conteo_pivot = conteo_df.pivot(
-                index=["var1", "cat1", "var2", "cat2"],
-                columns="MANZENT",
-                values="conteo",
+            conteo_pivot = (
+                conteo_df.pivot(
+                    index=["var1", "cat1", "var2", "cat2"],
+                    columns="MANZENT",
+                    values="conteo",
+                )
+                .reindex(columns=conurbacion_manzents[(conurbacion, comuna)])
+                .fillna(0)
             )
 
-            # obtenemos matriz de pesos (n_manzent filas x n_h3 columnas)
-            manzana_geoms = (
-                gpd.read_parquet(MASKS_DATA_PATH / f"{comuna}.parquet")
-                .to_crs(5361)
-                .reindex(conteo_pivot.columns)
-            )
-            weights: csr_array = _area_tables_binning(manzana_geoms, h3_geoms, "auto")
-            # normalizamos pesos (cada manzana se divide por su área total)
-            areas = np.repeat(manzana_geoms.area.values, np.diff(weights.indptr))
-            np.divide(weights.data, areas, out=weights.data, where=areas != 0)
+            weights: csr_array = conurbacion_weights[(conurbacion, comuna)]
 
             # multiplicamos para obtener datos a nivel de celda
             # (n_vars filas x n_h3 columnas)
             conteo_h3 = pd.DataFrame(
                 conteo_pivot.values @ weights,
                 index=conteo_pivot.index,
-                columns=h3_geoms.index,
+                columns=conurbacion_hex_ids[(conurbacion, comuna)],
             )
 
             # sumamos resultados

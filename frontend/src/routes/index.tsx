@@ -223,6 +223,7 @@ function HomeComponent() {
     const [tooltip, setTooltip] = useState<
         { x: number; y: number; text: string } | undefined
     >();
+    const [hoveredDataId, setHoveredDataId] = useState<string>();
 
     // referencia a la comuna/conurbación actual (sirve para determinar un
     // stale request cuando uno clickea una comuna mientras todavía se está
@@ -549,6 +550,11 @@ function HomeComponent() {
 
     const onHover = useCallback(
         (info: PickingInfo, event: MjolnirPointerEvent) => {
+            setHoveredDataId(
+                isBivariate
+                    ? info.object?.hex_id ?? info.object?.properties?.MANZENT
+                    : undefined,
+            );
             const text = getTooltip(info);
             if (!text) {
                 setTooltip(undefined);
@@ -560,7 +566,7 @@ function HomeComponent() {
                 text,
             });
         },
-        [getTooltip],
+        [getTooltip, isBivariate],
     );
 
     const getColor = useCallback(
@@ -605,10 +611,15 @@ function HomeComponent() {
                     filled: true,
                     lineWidthMinPixels: 0,
                     opacity: 0.4,
-                    getLineColor: [60, 60, 60],
-                    getFillColor: (d) => getColor(d),
+                    getLineColor: (d) =>
+                        d.hex_id === hoveredDataId ? [255, 255, 0] : [60, 60, 60],
+                    getLineWidth: (d) => (d.hex_id === hoveredDataId ? 3 : 1),
+                    getFillColor: (d) =>
+                        d.hex_id === hoveredDataId ? [255, 255, 0] : getColor(d),
                     updateTriggers: {
-                        getFillColor: [legend, view],
+                        getFillColor: [legend, view, hoveredDataId],
+                        getLineColor: [hoveredDataId],
+                        getLineWidth: [hoveredDataId],
                     },
                     pickable: true,
                 })
@@ -620,11 +631,22 @@ function HomeComponent() {
                     filled: true,
                     lineWidthMinPixels: 0,
                     opacity: 0.4,
-                    getLineColor: [60, 60, 60],
-                    getFillColor: (d) =>
-                        getColor(dataRecordsById[d.properties.MANZENT]),
+                    getLineColor: (d) =>
+                        d.properties.MANZENT === hoveredDataId
+                            ? [255, 255, 0]
+                            : [60, 60, 60],
+                    getLineWidth: (d) =>
+                        d.properties.MANZENT === hoveredDataId ? 3 : 1,
+                    getFillColor: (d): [number, number, number] => {
+                        const id = d.properties.MANZENT;
+                        return id === hoveredDataId
+                            ? [255, 255, 0]
+                            : getColor(dataRecordsById[id]);
+                    },
                     updateTriggers: {
-                        getFillColor: [legend, view],
+                        getFillColor: [legend, view, hoveredDataId],
+                        getLineColor: [hoveredDataId],
+                        getLineWidth: [hoveredDataId],
                     },
                     pickable: true,
                 });
@@ -711,8 +733,10 @@ function HomeComponent() {
                 table={table}
                 scale={scale}
                 tooltip={tooltip}
+                hoveredId={hoveredDataId}
                 onViewStateChange={setViewport}
                 onHover={onHover}
+                onBivariatePointHover={setHoveredDataId}
             />
         </div>
     );

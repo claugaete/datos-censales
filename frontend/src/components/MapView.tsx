@@ -52,8 +52,10 @@ type MapViewProps = {
     table: TableType;
     scale: Scale;
     tooltip?: Tooltip;
+    hoveredId?: string;
     onViewStateChange: (viewState: MapViewState) => void;
     onHover: (info: PickingInfo, event: MjolnirPointerEvent) => void;
+    onBivariatePointHover: (id: string | undefined) => void;
 };
 
 /**
@@ -123,10 +125,14 @@ function BivariateLegend({
     bins,
     data,
     view,
+    hoveredId,
+    onPointHover,
 }: {
     bins: BivariateBins;
     data: BivariateDataPoint[];
     view: ViewType;
+    hoveredId?: string;
+    onPointHover: (id: string | undefined) => void;
 }) {
     const formatBound = (value: number) =>
         view === 'porcentaje' ? numberToString(value, '%', 100) : numberToString(value);
@@ -166,28 +172,37 @@ function BivariateLegend({
                             role="img"
                             aria-label={'Gráfico de distribución'}
                         >
-                            {points.map(({ index, x, y }) => (
-                                <span
-                                    className="absolute h-1.5 w-1.5 -translate-x-1/2 translate-y-1/2 rounded-full border border-white/60"
-                                    key={`${index}-${x}-${y}`}
-                                    title={`X: ${formatBound(x)}\nY: ${formatBound(y)}`}
-                                    style={{
-                                        bottom: `${(y / yMax) * 100}%`,
-                                        left: `${(x / xMax) * 100}%`,
-                                        backgroundColor: chroma(
-                                            getBivariateColor(
-                                                x,
-                                                y,
-                                                bins.X[view],
-                                                bins.Y[view],
-                                                BIVARIATE_COLORS,
-                                                NAN_COLOR,
-                                            ),
-                                        ).hex(),
-                                        opacity: 0.8,
-                                    }}
-                                />
-                            ))}
+                            {points.map(({ index, x, y }) => {
+                                const id = data[index].MANZENT ?? data[index].hex_id;
+                                const isHovered = id !== undefined && id === hoveredId;
+                                return (
+                                    <span
+                                        className="absolute h-1.5 w-1.5 -translate-x-1/2 translate-y-1/2 cursor-pointer rounded-full border border-white/60"
+                                        key={`${index}-${x}-${y}`}
+                                        title={`X: ${formatBound(x)}\nY: ${formatBound(y)}`}
+                                        onMouseEnter={() => onPointHover(id)}
+                                        onMouseLeave={() => onPointHover(undefined)}
+                                        style={{
+                                            bottom: `${(y / yMax) * 100}%`,
+                                            left: `${(x / xMax) * 100}%`,
+                                            backgroundColor: chroma(
+                                                getBivariateColor(
+                                                    x,
+                                                    y,
+                                                    bins.X[view],
+                                                    bins.Y[view],
+                                                    BIVARIATE_COLORS,
+                                                    NAN_COLOR,
+                                                ),
+                                            ).hex(),
+                                            opacity: isHovered ? 1 : 0.8,
+                                            transform: `translate(-50%, 50%) scale(${isHovered ? 2.5 : 1})`,
+                                            zIndex: isHovered ? 1 : 0,
+                                            outline: isHovered ? '2px solid #111827' : undefined,
+                                        }}
+                                    />
+                                );
+                            })}
                         </div>
                         <div className="mt-1 flex justify-between text-gray-700">
                             <span>{formatBound(0)}</span>
@@ -210,8 +225,10 @@ export function MapView({
     table,
     scale,
     tooltip,
+    hoveredId,
     onViewStateChange,
     onHover,
+    onBivariatePointHover,
 }: MapViewProps) {
     return (
         <div className="relative border-l border-t w-full h-full">
@@ -237,7 +254,13 @@ export function MapView({
                 </div>
             )}
             {'X' in legend ? (
-                <BivariateLegend bins={legend} data={bivariateData} view={view} />
+                <BivariateLegend
+                    bins={legend}
+                    data={bivariateData}
+                    view={view}
+                    hoveredId={hoveredId}
+                    onPointHover={onBivariatePointHover}
+                />
             ) : (
                 legend[view] && (
                     <UnivariateLegend

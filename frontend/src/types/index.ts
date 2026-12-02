@@ -62,6 +62,8 @@ export const BIVARIATE_BINS_DEFAULT: BivariateBins = {
 };
 
 export type BivariateDataPoint = {
+    MANZENT?: string;
+    hex_id?: string;
     X?: Record<ViewType, number | null>;
     Y?: Record<ViewType, number | null>;
 };

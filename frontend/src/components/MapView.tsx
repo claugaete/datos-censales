@@ -2,12 +2,19 @@ import type { Layer, MapViewState, PickingInfo } from '@deck.gl/core';
 import { DeckGL } from '@deck.gl/react';
 import { CompassWidget } from '@deck.gl/widgets';
 import type { MjolnirPointerEvent } from 'mjolnir.js';
+import { useLayoutEffect, useRef, useState } from 'react';
 import Map, { StyleSpecification } from 'react-map-gl/maplibre';
 import chroma, { Scale } from 'chroma-js';
 
 import { numberToString, getBivariateColor } from '../utils/mapFormatters';
 import basemapStyle from '../../data/style.json';
-import { BivariateBins, BivariateDataPoint, Legend, TableType, ViewType } from '../types';
+import {
+    BivariateBins,
+    BivariateDataPoint,
+    Legend,
+    TableType,
+    ViewType,
+} from '../types';
 
 // definiciones de colores para la visualización
 export const scale: Scale = chroma.scale('Viridis');
@@ -205,7 +212,9 @@ function BivariateLegend({
                                             opacity: isHovered ? 1 : 0.8,
                                             transform: `translate(-50%, 50%) scale(${isHovered ? 2.5 : 1})`,
                                             zIndex: isHovered ? 1 : 0,
-                                            outline: isHovered ? '2px solid #111827' : undefined,
+                                            outline: isHovered
+                                                ? '2px solid #111827'
+                                                : undefined,
                                         }}
                                     />
                                 );
@@ -237,6 +246,31 @@ export function MapView({
     onHover,
     onBivariatePointHover,
 }: MapViewProps) {
+    const tooltipRef = useRef<HTMLDivElement>(null);
+    const [tooltipTop, setTooltipTop] = useState<number>();
+
+    useLayoutEffect(() => {
+        if (!tooltip) return;
+
+        const updatePosition = () => {
+            const height = tooltipRef.current?.getBoundingClientRect().height;
+            if (height === undefined) return;
+
+            const margin = 8;
+            const below = tooltip.y + margin;
+            const above = tooltip.y - height - margin;
+            setTooltipTop(
+                below + height <= window.innerHeight - margin
+                    ? below
+                    : Math.max(margin, above),
+            );
+        };
+
+        updatePosition();
+        window.addEventListener('resize', updatePosition);
+        return () => window.removeEventListener('resize', updatePosition);
+    }, [tooltip]);
+
     return (
         <div className="relative border-l border-t w-full h-full">
             <DeckGL
@@ -254,12 +288,14 @@ export function MapView({
             </DeckGL>
             {tooltip && (
                 <div
+                    ref={tooltipRef}
                     className="pointer-events-none fixed z-10 max-h-[calc(100vh-1rem)] max-w-72 overflow-y-auto rounded-xl border border-slate-200 bg-white/95 p-3 text-xs text-slate-700 shadow-lg"
-                    style={{ left: tooltip.x + 8, top: tooltip.y + 8 }}
+                    style={{
+                        left: tooltip.x + 8,
+                        top: tooltipTop ?? tooltip.y + 8,
+                    }}
                 >
-                    <div className="font-semibold text-slate-900">
-                        {tooltip.title}
-                    </div>
+                    <div className="font-semibold text-slate-900">{tooltip.title}</div>
                     {tooltip.sections.map((section, sectionIndex) => (
                         <section
                             className={

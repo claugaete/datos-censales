@@ -37,10 +37,17 @@ const LEGEND_LABELS: Record<ViewType, Record<TableType, string>> = {
     },
 };
 
-type Tooltip = {
+export type TooltipContent = {
+    title: string;
+    sections: {
+        title?: string;
+        rows: { label: string; value: string }[];
+    }[];
+};
+
+export type Tooltip = TooltipContent & {
     x: number;
     y: number;
-    text: string;
 };
 
 type MapViewProps = {
@@ -247,10 +254,39 @@ export function MapView({
             </DeckGL>
             {tooltip && (
                 <div
-                    className="pointer-events-none fixed z-10 whitespace-pre rounded bg-gray-800 px-2 py-1 text-sm text-white"
+                    className="pointer-events-none fixed z-10 max-h-[calc(100vh-1rem)] max-w-72 overflow-y-auto rounded-xl border border-slate-200 bg-white/95 p-3 text-xs text-slate-700 shadow-lg"
                     style={{ left: tooltip.x + 8, top: tooltip.y + 8 }}
                 >
-                    {tooltip.text}
+                    <div className="font-semibold text-slate-900">
+                        {tooltip.title}
+                    </div>
+                    {tooltip.sections.map((section, sectionIndex) => (
+                        <section
+                            className={
+                                section.title
+                                    ? 'mt-2 border-t border-slate-200 pt-2'
+                                    : ''
+                            }
+                            key={section.title ?? sectionIndex}
+                        >
+                            {section.title && (
+                                <div className="mb-1 font-semibold text-slate-900">
+                                    {section.title}
+                                </div>
+                            )}
+                            {section.rows.map(({ label, value }) => (
+                                <div
+                                    className="flex justify-between gap-4 py-0.5"
+                                    key={label}
+                                >
+                                    <span className="text-slate-500">{label}</span>
+                                    <span className="text-right font-medium text-slate-900">
+                                        {value}
+                                    </span>
+                                </div>
+                            ))}
+                        </section>
+                    ))}
                 </div>
             )}
             {'X' in legend ? (

@@ -17,7 +17,13 @@ import {
     getUnivariateColor,
 } from '../utils/mapFormatters';
 import { Form } from '../components/Form';
-import { scale, NAN_COLOR, BIVARIATE_COLORS, MapView } from '../components/MapView';
+import {
+    scale,
+    NAN_COLOR,
+    BIVARIATE_COLORS,
+    MapView,
+    type Tooltip,
+} from '../components/MapView';
 import { setWorkerUrl } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import 'maplibre-gl/dist/maplibre-gl.css';
@@ -220,9 +226,7 @@ function HomeComponent() {
         bearing: 0,
         pitch: 0,
     });
-    const [tooltip, setTooltip] = useState<
-        { x: number; y: number; text: string } | undefined
-    >();
+    const [tooltip, setTooltip] = useState<Tooltip>();
     const [hoveredDataId, setHoveredDataId] = useState<string>();
 
     // referencia a la comuna/conurbación actual (sirve para determinar un
@@ -485,10 +489,9 @@ function HomeComponent() {
     );
 
     /**
-     * Retorna el texto del tooltip para una manzana/entidad/celda.
+     * Retorna los datos del tooltip para una manzana/entidad/celda.
      * @param id ID de la manzana/entidad/celda.
-     * @returns Texto plano con todos los datos asociados; nulo si no existen
-     * datos asociado a la ID.
+     * @returns Datos asociados; nulo si no existen datos para la ID.
      */
     function getTooltipData(id: string) {
         function getCountDensityPercentage(
@@ -496,40 +499,82 @@ function HomeComponent() {
             densidad: number | undefined,
             porcentaje: number | undefined | null,
         ) {
-            return (
-                `Conteo filtrado: ${numberToString(conteo, ` ${tableToAbbreviation[table]}`)}\n` +
-                `Densidad: ${numberToString(densidad, ` ${tableToAbbreviation[table]}/km²`)}\n` +
-                `Porcentaje del total: ${numberToString(porcentaje, '%', 100)}`
-            );
+            return [
+                {
+                    label: 'Conteo',
+                    value: numberToString(conteo, ` ${tableToAbbreviation[table]}`),
+                },
+                {
+                    label: 'Densidad',
+                    value: numberToString(
+                        densidad,
+                        ` ${tableToAbbreviation[table]}/km²`,
+                    ),
+                },
+                {
+                    label: 'Porcentaje del total',
+                    value: numberToString(porcentaje, '%', 100),
+                },
+            ];
         }
 
         const record = dataRecordsById[id];
         if (!record) return null;
-        return (
-            `ID: ${record.MANZENT ?? record.hex_id}\n` +
-            `Población: ${numberToString(record.poblacion, ' hab.')}\n` +
-            `Hogares: ${numberToString(record.hogares)}\n` +
-            `Viviendas: ${numberToString(record.viviendas)}\n` +
-            `Área: ${numberToString(record.area, ' m²', 1_000_000)}\n` +
-            (isBivariate
-                ? 'X:\n' +
-                  getCountDensityPercentage(
-                      record.X?.conteo,
-                      record.X?.densidad,
-                      record.X?.porcentaje,
-                  ) +
-                  '\nY:\n' +
-                  getCountDensityPercentage(
-                      record.Y?.conteo,
-                      record.Y?.densidad,
-                      record.Y?.porcentaje,
-                  )
-                : getCountDensityPercentage(
-                      record.conteo,
-                      record.densidad,
-                      record.porcentaje,
-                  ))
-        );
+        return {
+            title: `ID: ${record.MANZENT ?? record.hex_id}`,
+            sections: [
+                {
+                    title: 'Total',
+                    rows: [
+                        {
+                            label: 'Población',
+                            value: numberToString(record.poblacion, ' hab.'),
+                        },
+                        {
+                            label: 'Hogares',
+                            value: numberToString(record.hogares),
+                        },
+                        {
+                            label: 'Viviendas',
+                            value: numberToString(record.viviendas),
+                        },
+                        {
+                            label: 'Área',
+                            value: numberToString(record.area, ' m²', 1_000_000),
+                        },
+                    ],
+                },
+                ...(isBivariate
+                    ? [
+                          {
+                              title: 'Filtrado X',
+                              rows: getCountDensityPercentage(
+                                  record.X?.conteo,
+                                  record.X?.densidad,
+                                  record.X?.porcentaje,
+                              ),
+                          },
+                          {
+                              title: 'Filtrado Y',
+                              rows: getCountDensityPercentage(
+                                  record.Y?.conteo,
+                                  record.Y?.densidad,
+                                  record.Y?.porcentaje,
+                              ),
+                          },
+                      ]
+                    : [
+                          {
+                              title: 'Filtrado',
+                              rows: getCountDensityPercentage(
+                                  record.conteo,
+                                  record.densidad,
+                                  record.porcentaje,
+                              ),
+                          },
+                      ]),
+            ],
+        };
     }
 
     // obtenemos el tooltip para una manzana/entidad/celda según su ID; si es
@@ -542,28 +587,28 @@ function HomeComponent() {
             } else if (object.properties.MANZENT) {
                 return getTooltipData(object.properties.MANZENT);
             } else {
-                return `${object.properties.COMUNA}`;
+                return { title: String(object.properties.COMUNA), sections: [] };
             }
         },
-        [dataRecordsById],
+        [dataRecordsById, isBivariate, table],
     );
 
     const onHover = useCallback(
         (info: PickingInfo, event: MjolnirPointerEvent) => {
             setHoveredDataId(
                 isBivariate
-                    ? info.object?.hex_id ?? info.object?.properties?.MANZENT
+                    ? (info.object?.hex_id ?? info.object?.properties?.MANZENT)
                     : undefined,
             );
-            const text = getTooltip(info);
-            if (!text) {
+            const content = getTooltip(info);
+            if (!content) {
                 setTooltip(undefined);
                 return;
             }
             setTooltip({
+                ...content,
                 x: event.srcEvent.clientX,
                 y: event.srcEvent.clientY,
-                text,
             });
         },
         [getTooltip, isBivariate],

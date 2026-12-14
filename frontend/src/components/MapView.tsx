@@ -2,7 +2,14 @@ import type { Layer, MapViewState, PickingInfo } from '@deck.gl/core';
 import { DeckGL } from '@deck.gl/react';
 import { CompassWidget } from '@deck.gl/widgets';
 import type { MjolnirPointerEvent } from 'mjolnir.js';
-import { useLayoutEffect, useRef, useState } from 'react';
+import {
+    useLayoutEffect,
+    useRef,
+    useState,
+    useCallback,
+    useEffect,
+    useMemo,
+} from 'react';
 import Map, { StyleSpecification } from 'react-map-gl/maplibre';
 import chroma, { Scale } from 'chroma-js';
 
@@ -43,6 +50,10 @@ const LEGEND_LABELS: Record<ViewType, Record<TableType, string>> = {
         viviendas: 'Porcentaje de viviendas totales',
     },
 };
+
+const BIVARIATE_LEGEND_POINT_RADIUS = 3;
+const BIVARIATE_LEGEND_HOVER_RADIUS = 7;
+const BIVARIATE_LEGEND_HIT_RADIUS = BIVARIATE_LEGEND_POINT_RADIUS + 3;
 
 export type TooltipContent = {
     title: string;
@@ -135,6 +146,17 @@ function UnivariateLegend({
     );
 }
 
+// crea el canvas (con las dimensiones correctas) y lo vacía
+function setupCanvas(canvas: HTMLCanvasElement, width: number, height: number) {
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    const ctx = canvas.getContext('2d')!;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    return ctx;
+}
+
 function BivariateLegend({
     bins,
     data,
@@ -148,20 +170,154 @@ function BivariateLegend({
     hoveredId?: string;
     onPointHover: (id: string | undefined) => void;
 }) {
+    const plotRef = useRef<HTMLDivElement>(null);
+    const baseCanvasRef = useRef<HTMLCanvasElement>(null);
+    const hoverCanvasRef = useRef<HTMLCanvasElement>(null);
+    const lastHoverRef = useRef<string | undefined>(undefined);
+    const [size, setSize] = useState({ w: 0, h: 0 });
+
     const formatBound = (value: number) =>
         view === 'porcentaje' ? numberToString(value, '%', 100) : numberToString(value);
-    const points = data.flatMap((record, index) => {
-        const x = record.X?.[view];
-        const y = record.Y?.[view];
-        return typeof x === 'number' &&
-            Number.isFinite(x) &&
-            typeof y === 'number' &&
-            Number.isFinite(y)
-            ? [{ index, x, y }]
-            : [];
-    });
+
     const xMax = bins.X[view][2] ?? 0;
     const yMax = bins.Y[view][2] ?? 0;
+
+    // obtenemos puntos válidos (junto con su ID y su color), solo se vuelve a
+    // computar si cambia el input
+    const points = useMemo(() => {
+        const xBins = bins.X[view];
+        const yBins = bins.Y[view];
+        return data.flatMap((record) => {
+            const x = record.X?.[view];
+            const y = record.Y?.[view];
+            if (
+                typeof x !== 'number' ||
+                !Number.isFinite(x) ||
+                typeof y !== 'number' ||
+                !Number.isFinite(y)
+            ) {
+                return [];
+            }
+            return [
+                {
+                    id: (record.MANZENT ?? record.hex_id) as string | undefined,
+                    x,
+                    y,
+                    color: chroma(
+                        getBivariateColor(
+                            x,
+                            y,
+                            xBins,
+                            yBins,
+                            BIVARIATE_COLORS,
+                            NAN_COLOR,
+                        ),
+                    ).hex(),
+                },
+            ];
+        });
+    }, [data, bins, view]);
+
+    // puntos con su posición en la leyenda, solo se recomputa si cambian los
+    // puntos o la escala
+    const placedPoints = useMemo(
+        () =>
+            points.map((p) => ({
+                ...p,
+                px: xMax > 0 ? (p.x / xMax) * size.w : 0,
+                py: yMax > 0 ? size.h - (p.y / yMax) * size.h : size.h,
+            })),
+        [points, xMax, yMax, size],
+    );
+
+    // medir el área de la leyenda y guardar en `size`
+    useEffect(
+        () => {
+            const elem = plotRef.current;
+            if (!elem) return;
+            const update = () => setSize({ w: elem.clientWidth, h: elem.clientHeight });
+            update();
+            const ro = new ResizeObserver(update);
+            ro.observe(elem);
+            return () => ro.disconnect();
+        },
+        // volver a correr cuando se genera la leyenda por primera vez
+        [points.length > 0],
+    );
+
+    // capa estática: dibujamos todos los puntos
+    useEffect(() => {
+        const canvas = baseCanvasRef.current;
+        if (!canvas || size.w === 0) return;
+        const ctx = setupCanvas(canvas, size.w, size.h);
+        ctx.globalAlpha = 0.8;
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+        for (const p of placedPoints) {
+            ctx.beginPath();
+            ctx.arc(p.px, p.py, BIVARIATE_LEGEND_POINT_RADIUS, 0, Math.PI * 2);
+            ctx.fillStyle = p.color;
+            ctx.fill();
+            ctx.stroke();
+        }
+    }, [placedPoints, size]);
+
+    // capa dinámica: solo redibuja el punto actualmente seleccionado
+    useEffect(() => {
+        const canvas = hoverCanvasRef.current;
+        if (!canvas || size.w === 0) return;
+        const ctx = setupCanvas(canvas, size.w, size.h);
+        if (hoveredId === undefined) return;
+        for (const p of placedPoints) {
+            if (p.id !== hoveredId) continue;
+            ctx.beginPath();
+            ctx.arc(p.px, p.py, BIVARIATE_LEGEND_HOVER_RADIUS, 0, Math.PI * 2);
+            ctx.fillStyle = p.color;
+            ctx.fill();
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = '#111827';
+            ctx.stroke();
+        }
+    }, [hoveredId, placedPoints, size]);
+
+    // hit-testing (modifica la ID seleccionada al pasar el mouse por encima)
+    const handleMouseMove = useCallback(
+        (e: React.MouseEvent<HTMLDivElement>) => {
+            const rect = e.currentTarget.getBoundingClientRect();
+            const mx = e.clientX - rect.left;
+            const my = e.clientY - rect.top;
+            let bestId: string | undefined;
+            let bestDist = BIVARIATE_LEGEND_HIT_RADIUS * BIVARIATE_LEGEND_HIT_RADIUS;
+            for (const p of placedPoints) {
+                const dx = p.px - mx;
+                const dy = p.py - my;
+                const d = dx * dx + dy * dy;
+                if (d < bestDist) {
+                    bestDist = d;
+                    bestId = p.id;
+                }
+            }
+            if (bestId !== lastHoverRef.current) {
+                lastHoverRef.current = bestId;
+                onPointHover(bestId);
+            }
+        },
+        [placedPoints, onPointHover],
+    );
+
+    const handleMouseLeave = useCallback(() => {
+        lastHoverRef.current = undefined;
+        onPointHover(undefined);
+    }, [onPointHover]);
+
+    // información para el tooltip en la leyenda
+    const hoveredPoint = useMemo(
+        () =>
+            hoveredId === undefined
+                ? undefined
+                : placedPoints.find((p) => p.id === hoveredId),
+        [hoveredId, placedPoints],
+    );
 
     if (points.length === 0) return null;
 
@@ -170,64 +326,55 @@ function BivariateLegend({
             aria-label="Leyenda bivariada"
             className="pointer-events-auto absolute bottom-2 left-2 z-2 w-60 rounded-xl bg-white px-3 py-2 text-xs shadow-sm"
         >
-            <>
-                <div className="mb-1 font-medium">Distribución de valores</div>
-                <div className="flex items-start gap-0">
-                    <div className="relative flex h-40 w-12 shrink-0 flex-col justify-between text-right text-gray-700">
-                        <span>{formatBound(yMax)}</span>
-                        <span className="absolute top-1/2 right-1/4 -translate-y-1/2 -rotate-90 font-medium">
-                            Y →
-                        </span>
-                        <span>{formatBound(0)}</span>
+            <div className="mb-1 font-medium">Distribución de valores</div>
+            <div className="flex items-start gap-0">
+                <div className="relative flex h-40 w-12 shrink-0 flex-col justify-between text-right text-gray-700">
+                    <span>{formatBound(yMax)}</span>
+                    <span className="absolute top-1/2 right-1/4 -translate-y-1/2 -rotate-90 font-medium">
+                        Y →
+                    </span>
+                    <span>{formatBound(0)}</span>
+                </div>
+                <div className="min-w-0 flex-1">
+                    <div
+                        ref={plotRef}
+                        className="relative h-40 cursor-pointer border border-gray-400 bg-gray-50"
+                        role="img"
+                        aria-label="Gráfico de distribución"
+                        onMouseMove={handleMouseMove}
+                        onMouseLeave={handleMouseLeave}
+                    >
+                        <canvas
+                            ref={baseCanvasRef}
+                            className="absolute inset-0 h-full w-full"
+                        />
+                        <canvas
+                            ref={hoverCanvasRef}
+                            className="pointer-events-none absolute inset-0 h-full w-full"
+                        />
+                        {hoveredPoint && (
+                            <div
+                                className="pointer-events-none absolute z-10 rounded bg-gray-900 px-1.5 py-0.5 whitespace-nowrap text-white"
+                                style={{
+                                    left: hoveredPoint.px,
+                                    top: hoveredPoint.py,
+                                    transform: `translate(${
+                                        hoveredPoint.px > size.w / 2 ? '-100%' : '0'
+                                    }, ${hoveredPoint.py < size.h / 2 ? '12px' : 'calc(-100% - 12px)'})`,
+                                }}
+                            >
+                                X: {formatBound(hoveredPoint.x)} · Y:{' '}
+                                {formatBound(hoveredPoint.y)}
+                            </div>
+                        )}
                     </div>
-                    <div className="min-w-0 flex-1">
-                        <div
-                            className="relative h-40 border border-gray-400 bg-gray-50"
-                            role="img"
-                            aria-label={'Gráfico de distribución'}
-                        >
-                            {points.map(({ index, x, y }) => {
-                                const id = data[index].MANZENT ?? data[index].hex_id;
-                                const isHovered = id !== undefined && id === hoveredId;
-                                return (
-                                    <span
-                                        className="absolute h-1.5 w-1.5 -translate-x-1/2 translate-y-1/2 cursor-pointer rounded-full border border-white/60"
-                                        key={`${index}-${x}-${y}`}
-                                        title={`X: ${formatBound(x)}\nY: ${formatBound(y)}`}
-                                        onMouseEnter={() => onPointHover(id)}
-                                        onMouseLeave={() => onPointHover(undefined)}
-                                        style={{
-                                            bottom: `${(y / yMax) * 100}%`,
-                                            left: `${(x / xMax) * 100}%`,
-                                            backgroundColor: chroma(
-                                                getBivariateColor(
-                                                    x,
-                                                    y,
-                                                    bins.X[view],
-                                                    bins.Y[view],
-                                                    BIVARIATE_COLORS,
-                                                    NAN_COLOR,
-                                                ),
-                                            ).hex(),
-                                            opacity: isHovered ? 1 : 0.8,
-                                            transform: `translate(-50%, 50%) scale(${isHovered ? 2.5 : 1})`,
-                                            zIndex: isHovered ? 1 : 0,
-                                            outline: isHovered
-                                                ? '2px solid #111827'
-                                                : undefined,
-                                        }}
-                                    />
-                                );
-                            })}
-                        </div>
-                        <div className="mt-1 flex justify-between text-gray-700">
-                            <span>{formatBound(0)}</span>
-                            <span>X →</span>
-                            <span>{formatBound(xMax)}</span>
-                        </div>
+                    <div className="mt-1 flex justify-between text-gray-700">
+                        <span>{formatBound(0)}</span>
+                        <span>X →</span>
+                        <span>{formatBound(xMax)}</span>
                     </div>
                 </div>
-            </>
+            </div>
         </div>
     );
 }

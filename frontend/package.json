@@ -16,6 +16,7 @@
         "@deck.gl/react": "^9.3.10",
         "@deck.gl/widgets": "^9.3.10",
         "@loaders.gl/flatgeobuf": "^4.5.2",
+        "h3-js": "^4.4.0",
         "@tailwindcss/vite": "^4.3.3",
         "@tanstack/react-router": "^1.170.32",
         "@tanstack/react-router-devtools": "^1.167.1",

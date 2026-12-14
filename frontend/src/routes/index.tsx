@@ -6,6 +6,8 @@ import { H3HexagonLayer, MVTLayer } from '@deck.gl/geo-layers';
 import { WebMercatorViewport, LinearInterpolator, MapViewState } from '@deck.gl/core';
 import type { PickingInfo } from '@deck.gl/core';
 import type { MjolnirPointerEvent } from 'mjolnir.js';
+import { cellToLatLng } from 'h3-js';
+import { centroid } from '@turf/turf';
 import '@deck.gl/widgets/stylesheet.css';
 import { FlatGeobufLoader } from '@loaders.gl/flatgeobuf';
 import toast from 'react-hot-toast';
@@ -228,6 +230,10 @@ function HomeComponent() {
     });
     const [tooltip, setTooltip] = useState<Tooltip>();
     const [hoveredDataId, setHoveredDataId] = useState<string>();
+    const [hoveredFromLegend, setHoveredFromLegend] = useState(false);
+    const [manzentPositions, setManzentPositions] = useState<
+        Record<string, [number, number]>
+    >({});
 
     // referencia a la comuna/conurbación actual (sirve para determinar un
     // stale request cuando uno clickea una comuna mientras todavía se está
@@ -595,6 +601,7 @@ function HomeComponent() {
 
     const onHover = useCallback(
         (info: PickingInfo, event: MjolnirPointerEvent) => {
+            setHoveredFromLegend(false);
             setHoveredDataId(
                 isBivariate
                     ? (info.object?.hex_id ?? info.object?.properties?.MANZENT)
@@ -613,6 +620,12 @@ function HomeComponent() {
         },
         [getTooltip, isBivariate],
     );
+
+    const onBivariatePointHover = useCallback((id: string | undefined) => {
+        setHoveredDataId(id);
+        setHoveredFromLegend(id !== undefined);
+        setTooltip(undefined);
+    }, []);
 
     const getColor = useCallback(
         (d: DataRecord | undefined) => {
@@ -672,6 +685,35 @@ function HomeComponent() {
                     id: `manzent-${placeName}`,
                     data: `/api/comuna/${placeName}/manzent-geom/`,
                     loaders: [FlatGeobufLoader],
+                    // load centroids for each manzent (for bivariate legend
+                    // hovering)
+                    onDataLoad: <T,>(data: T) => {
+                        if (placeNameRef.current !== placeName) return;
+                        if (
+                            !data ||
+                            typeof data !== 'object' ||
+                            !('features' in data) ||
+                            !Array.isArray(data.features)
+                        ) {
+                            return;
+                        }
+                        setManzentPositions(
+                            Object.fromEntries(
+                                data.features.flatMap((feature) => {
+                                    const id = feature.properties?.MANZENT;
+                                    if (id === undefined || id === null) return [];
+                                    const [longitude, latitude] =
+                                        centroid(feature).geometry.coordinates;
+                                    return [
+                                        [
+                                            String(id),
+                                            [longitude, latitude] as [number, number],
+                                        ] as const,
+                                    ];
+                                }),
+                            ),
+                        );
+                    },
                     stroked: true,
                     filled: true,
                     lineWidthMinPixels: 0,
@@ -726,6 +768,13 @@ function HomeComponent() {
         dataLayer,
     ];
 
+    const hoveredPosition = useMemo(() => {
+        if (!hoveredDataId) return undefined;
+        if (dataType === 'manzent') return manzentPositions[hoveredDataId];
+        const [latitude, longitude] = cellToLatLng(hoveredDataId);
+        return [longitude, latitude] as [number, number];
+    }, [dataType, hoveredDataId, manzentPositions]);
+
     return (
         <div className="flex w-full h-full">
             <aside className="flex h-full min-h-0 w-80 min-w-80 shrink-0 flex-col overflow-y-auto border-r border-slate-200 bg-white p-5 shadow-sm">
@@ -779,9 +828,15 @@ function HomeComponent() {
                 scale={scale}
                 tooltip={tooltip}
                 hoveredId={hoveredDataId}
+                hoveredPosition={hoveredPosition}
+                hoveredTooltip={
+                    hoveredFromLegend && hoveredDataId
+                        ? (getTooltipData(hoveredDataId) ?? undefined)
+                        : undefined
+                }
                 onViewStateChange={setViewport}
                 onHover={onHover}
-                onBivariatePointHover={setHoveredDataId}
+                onBivariatePointHover={onBivariatePointHover}
             />
         </div>
     );

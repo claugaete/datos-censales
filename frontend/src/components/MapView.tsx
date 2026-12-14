@@ -2,6 +2,7 @@ import type { Layer, MapViewState, PickingInfo } from '@deck.gl/core';
 import { DeckGL } from '@deck.gl/react';
 import { CompassWidget } from '@deck.gl/widgets';
 import type { MjolnirPointerEvent } from 'mjolnir.js';
+import type { MapRef } from 'react-map-gl/maplibre';
 import {
     useLayoutEffect,
     useRef,
@@ -78,6 +79,8 @@ type MapViewProps = {
     scale: Scale;
     tooltip?: Tooltip;
     hoveredId?: string;
+    hoveredPosition?: [number, number];
+    hoveredTooltip?: TooltipContent;
     onViewStateChange: (viewState: MapViewState) => void;
     onHover: (info: PickingInfo, event: MjolnirPointerEvent) => void;
     onBivariatePointHover: (id: string | undefined) => void;
@@ -389,23 +392,65 @@ export function MapView({
     scale,
     tooltip,
     hoveredId,
+    hoveredPosition,
+    hoveredTooltip,
     onViewStateChange,
     onHover,
     onBivariatePointHover,
 }: MapViewProps) {
+    const mapRef = useRef<MapRef>(null);
     const tooltipRef = useRef<HTMLDivElement>(null);
     const [tooltipTop, setTooltipTop] = useState<number>();
+    const [hoveredPositionOnScreen, setHoveredPositionOnScreen] = useState<{
+        x: number;
+        y: number;
+    }>();
 
     useLayoutEffect(() => {
-        if (!tooltip) return;
+        if (!hoveredPosition) {
+            setHoveredPositionOnScreen(undefined);
+            return;
+        }
+        const map = mapRef.current;
+        if (!map) return;
+        const point = map.project(hoveredPosition);
+        const bounds = map.getCanvas().getBoundingClientRect();
+        if (
+            bounds.width === 0 ||
+            bounds.height === 0 ||
+            point.x < 0 ||
+            point.x > bounds.width ||
+            point.y < 0 ||
+            point.y > bounds.height
+        ) {
+            setHoveredPositionOnScreen(undefined);
+            return;
+        }
+        setHoveredPositionOnScreen({
+            x: bounds.left + point.x,
+            y: bounds.top + point.y,
+        });
+    }, [hoveredPosition, viewport]);
+
+    const activeTooltip = hoveredTooltip
+        ? hoveredPositionOnScreen
+            ? {
+                  ...hoveredTooltip,
+                  ...hoveredPositionOnScreen,
+              }
+            : undefined
+        : tooltip;
+
+    useLayoutEffect(() => {
+        if (!activeTooltip) return;
 
         const updatePosition = () => {
             const height = tooltipRef.current?.getBoundingClientRect().height;
             if (height === undefined) return;
 
             const margin = 8;
-            const below = tooltip.y + margin;
-            const above = tooltip.y - height - margin;
+            const below = activeTooltip.y + margin;
+            const above = activeTooltip.y - height - margin;
             setTooltipTop(
                 below + height <= window.innerHeight - margin
                     ? below
@@ -416,7 +461,7 @@ export function MapView({
         updatePosition();
         window.addEventListener('resize', updatePosition);
         return () => window.removeEventListener('resize', updatePosition);
-    }, [tooltip]);
+    }, [activeTooltip]);
 
     return (
         <div className="relative border-l border-t w-full h-full">
@@ -429,21 +474,24 @@ export function MapView({
                 widgets={[new CompassWidget({})]}
             >
                 <Map
+                    ref={mapRef}
                     attributionControl={false}
                     mapStyle={basemapStyle as StyleSpecification}
                 />
             </DeckGL>
-            {tooltip && (
+            {activeTooltip && (
                 <div
                     ref={tooltipRef}
                     className="pointer-events-none fixed z-10 max-h-[calc(100vh-1rem)] max-w-72 overflow-y-auto rounded-xl border border-slate-200 bg-white/95 p-3 text-xs text-slate-700 shadow-lg"
                     style={{
-                        left: tooltip.x + 8,
-                        top: tooltipTop ?? tooltip.y + 8,
+                        left: activeTooltip.x + 8,
+                        top: tooltipTop ?? activeTooltip.y + 8,
                     }}
                 >
-                    <div className="font-semibold text-slate-900">{tooltip.title}</div>
-                    {tooltip.sections.map((section, sectionIndex) => (
+                    <div className="font-semibold text-slate-900">
+                        {activeTooltip.title}
+                    </div>
+                    {activeTooltip.sections.map((section, sectionIndex) => (
                         <section
                             className={
                                 section.title

@@ -2,9 +2,9 @@
 # # *Masking* de manzanas
 #
 # En este script, realizaremos *masking* de las manzanas para solamente incluir
-# el área no sean edificios cuyo uso no esté declarado como no residencial. Esto
-# entregará resultados más precisos a la hora de realizar cambio de soporte a
-# celdas H3. Actualmente, solo estamos realizando *masking* para las manzanas,
+# el área que no sean edificios cuyo uso no esté declarado como no residencial.
+# Esto entregará resultados más precisos a la hora de realizar cambio de soporte
+# a celdas H3. Actualmente, solo estamos realizando *masking* para las manzanas,
 # ya que no estamos considerando áreas rurales en las visualizaciones con celdas
 # H3.
 #

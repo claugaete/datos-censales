@@ -229,8 +229,17 @@ function HomeComponent() {
         pitch: 0,
     });
     const [tooltip, setTooltip] = useState<Tooltip>();
+
+    // id del objeto en el que se encuentra el mouse
     const [hoveredDataId, setHoveredDataId] = useState<string>();
+
+    // indica si el objeto seleccionado está siendo seleccionado desde la
+    // leyenda bivariada (el mouse está en el punto correspondiente), o si
+    // está siendo seleccionado desde el mapa como tal
     const [hoveredFromLegend, setHoveredFromLegend] = useState(false);
+
+    // posiciones de los centroides de cada manzent/celda, para mostrar el
+    // tooltip en la manzent/celda al hacer hover en la leyenda
     const [manzentPositions, setManzentPositions] = useState<
         Record<string, [number, number]>
     >({});
@@ -829,7 +838,7 @@ function HomeComponent() {
                 tooltip={tooltip}
                 hoveredId={hoveredDataId}
                 hoveredPosition={hoveredPosition}
-                hoveredTooltip={
+                hoveredTooltipFromLegend={
                     hoveredFromLegend && hoveredDataId
                         ? (getTooltipData(hoveredDataId) ?? undefined)
                         : undefined

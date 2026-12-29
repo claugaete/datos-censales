@@ -77,10 +77,20 @@ type MapViewProps = {
     view: ViewType;
     table: TableType;
     scale: Scale;
+    /** Tooltip mostrado al hacer hover en una de las manzanas/celdas del
+     * mapa. */
     tooltip?: Tooltip;
+    /** ID del objeto en el cual se está haciendo hover (ya sea en el mapa o
+     * en la leyenda). */
     hoveredId?: string;
+    /** Posición en el mapa del objeto al cual se está haciendo hover. Esto
+     * siempre es la posición del centroide en el mapa, incluso cuando el
+     * hover viene desde la leyenda. */
     hoveredPosition?: [number, number];
-    hoveredTooltip?: TooltipContent;
+    /** Contenido del tooltip cuando se hace hover en un punto de la leyenda
+     * bivariada. No tiene posición incluida, pues el mouse no está en la
+     * posición en la que se debería mostrar el tooltip. */
+    hoveredTooltipFromLegend?: TooltipContent;
     onViewStateChange: (viewState: MapViewState) => void;
     onHover: (info: PickingInfo, event: MjolnirPointerEvent) => void;
     onBivariatePointHover: (id: string | undefined) => void;
@@ -393,7 +403,7 @@ export function MapView({
     tooltip,
     hoveredId,
     hoveredPosition,
-    hoveredTooltip,
+    hoveredTooltipFromLegend,
     onViewStateChange,
     onHover,
     onBivariatePointHover,
@@ -432,10 +442,10 @@ export function MapView({
         });
     }, [hoveredPosition, viewport]);
 
-    const activeTooltip = hoveredTooltip
+    const activeTooltip = hoveredTooltipFromLegend
         ? hoveredPositionOnScreen
             ? {
-                  ...hoveredTooltip,
+                  ...hoveredTooltipFromLegend,
                   ...hoveredPositionOnScreen,
               }
             : undefined

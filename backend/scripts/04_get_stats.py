@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 import rasterio
 from rasterio.mask import mask
-from scipy.sparse import csr_array
+from scipy import sparse
 from shapely.geometry import box
 from tobler.util import h3fy
 from tqdm.auto import tqdm
@@ -76,7 +76,7 @@ tif_gdf = gpd.GeoDataFrame(pd.concat(tif_gdfs))
 # %%
 def height_aware_area_binning(
     source_gdf: gpd.GeoDataFrame, target_gdf: gpd.GeoDataFrame
-) -> csr_array:
+) -> sparse.csr_array:
 
     overlayed = (
         source_gdf.reset_index()
@@ -114,7 +114,7 @@ def height_aware_area_binning(
     pbar.refresh()
     pbar.close()
 
-    weights = csr_array(
+    weights = sparse.csr_array(
         overlayed.groupby(["MANZENT", "hex_id"])["weight"]
         .sum()
         .reset_index()
@@ -193,25 +193,13 @@ for tipo in ("personas", "hogares", "viviendas"):
     conteo_df = pd.read_parquet(
         # usamos la comuna con más filas para asegurar que estén todas las
         # categorías posibles
-        STATS_DATA_PATH / "cruces" / tipo / "cruces_13201.parquet",
+        STATS_DATA_PATH / "cruces" / tipo / "comuna=13201.parquet",
         engine="pyarrow",
     )
 
     possible_values_tipo = {}
-    for var in pd.concat(
-        [conteo_df["var1"].drop_duplicates(), conteo_df["var2"].drop_duplicates()]
-    ).drop_duplicates():
-        values = (
-            pd.concat(
-                [
-                    conteo_df[conteo_df["var1"] == var]["cat1"].drop_duplicates(),
-                    conteo_df[conteo_df["var2"] == var]["cat2"].drop_duplicates(),
-                ]
-            )
-            .drop_duplicates()
-            .to_list()
-        )
-        possible_values_tipo[var] = values
+    for col in conteo_df.columns.drop(["comuna", "manzana", "conteo"]):
+        possible_values_tipo[col] = list(conteo_df[col].unique())
     possible_values[tipo] = possible_values_tipo
 
 # %%
@@ -259,7 +247,7 @@ with tqdm(comunas_cuts) as pbar:
             limites_urbanos[limites_urbanos["CUT"] == cut],
             resolution=H3_RESOLUTION_COMUNA,
         ).to_crs(5361)
-        weights: csr_array = height_aware_area_binning(manzent_geoms, h3_geoms)
+        weights: sparse.csr_array = height_aware_area_binning(manzent_geoms, h3_geoms)
 
         # obtenemos datos generales de la comuna
         h3_stats_df = pd.DataFrame(
@@ -271,38 +259,61 @@ with tqdm(comunas_cuts) as pbar:
 
         # obtenemos datos para cada tabla
         for table in TABLES:
-            # obtenemos datos a nivel de manzent (n_vars filas x n_manzent columnas)
+            # obtenemos datos a nivel de manzent
             try:
+                # filtramos solo manzanas válidas
                 conteo_df = pd.read_parquet(
-                    STATS_DATA_PATH / "cruces" / table / f"cruces_{cut}.parquet",
-                )
+                    STATS_DATA_PATH / "cruces" / table / f"comuna={cut}.parquet",
+                )[
+                    lambda df, valid_manzents=valid_manzents: df["manzana"].isin(
+                        valid_manzents
+                    )
+                ]
             except FileNotFoundError:
                 continue
-            conteo_pivot = (
-                conteo_df.pivot(
-                    index=["var1", "cat1", "var2", "cat2"],
-                    columns="MANZENT",
-                    values="conteo",
-                )
-                .reindex(columns=valid_manzents)
-                .fillna(0)
+
+            # obtenemos los perfiles existentes (profile_labels), junto con
+            # asociar a cada fila con su perfil (profile_codes)
+            profile_cols = conteo_df.columns.drop(
+                ["comuna", "manzana", "conteo"]
+            ).to_list()
+            profile_groups = conteo_df.groupby(profile_cols, sort=True, observed=True)
+            profile_codes = profile_groups.ngroup().to_numpy()
+            profile_labels = profile_groups.size().index
+
+            # hacemos lo mismo para manzanas, asociando cada fila con un
+            # categórico correspondiente a la manzana
+            manzent_codes = (
+                conteo_df["manzana"]
+                .astype(pd.CategoricalDtype(valid_manzents.astype(int)))
+                .cat.codes
             )
+
+            # convertimos la tabla en formato long a una tabla en formato wide
+            # (sparse ya que hay muchos ceros, y si no es sparse utiliza
+            # demasiado espacio) (n_profiles filas x n_manzent columnas)
+            conteo_pivot = sparse.coo_matrix(
+                (conteo_df["conteo"].to_numpy(), (profile_codes, manzent_codes)),
+                shape=(len(profile_labels), len(valid_manzents)),
+            ).tocsr()
 
             # multiplicamos para obtener datos a nivel de celda
-            # (n_vars filas x n_h3 columnas)
-            conteo_h3 = pd.DataFrame(
-                conteo_pivot.values @ weights,
-                index=conteo_pivot.index,
-                columns=h3_geoms.index,
-            )
+            # (n_profiles filas x n_h3 columnas)
+            counts = conteo_pivot @ weights
 
-            # volvemos a la forma original del dataframe y guardamos
-            df_melted = conteo_h3.reset_index().melt(
-                id_vars=["var1", "cat1", "var2", "cat2"],
-                value_vars=conteo_h3.columns[4:],
-                var_name="hex_id",
-                value_name="conteo",
-            )[["hex_id", "var1", "cat1", "var2", "cat2", "conteo"]]
+            # volvemos a la forma original del dataframe (long) y guardamos
+            rows, cols, vals = sparse.find(counts)
+            df_melted_no_vars = pd.DataFrame(
+                {
+                    "hex_id": pd.Categorical.from_codes(
+                        cols, categories=h3_geoms.index
+                    ),
+                    "conteo": vals,
+                }
+            )
+            df_melted = df_melted_no_vars.join(
+                profile_labels[rows].to_frame(index=False)
+            )[["hex_id"] + profile_cols + ["conteo"]]
             df_melted.to_parquet(
                 STATS_DATA_PATH / "cruces_h3" / table / f"cruces_{cut}.parquet"
             )
@@ -325,7 +336,7 @@ H3_RESOLUTION_CONURBACION = 9
 
 # %%
 all_stats_conurbacion: dict[str, pd.DataFrame] = {}
-conurbacion_weights: dict[tuple[str, str], csr_array] = {}
+conurbacion_weights: dict[tuple[str, str], sparse.csr_array] = {}
 conurbacion_manzents: dict[tuple[str, str], list[int]] = {}
 conurbacion_hex_ids: dict[tuple[str, str], list[str]] = {}
 
@@ -351,7 +362,7 @@ for conurbacion, group in tqdm(limites_urbanos.groupby("CONURBACION")):
         manzana_geoms = gpd.read_parquet(MASKS_DATA_PATH / f"{comuna}.parquet").to_crs(
             5361
         )
-        weights: csr_array = height_aware_area_binning(manzana_geoms, h3_geoms)
+        weights: sparse.csr_array = height_aware_area_binning(manzana_geoms, h3_geoms)
 
         # obtenemos datos a nivel de manzana
         stats_df = (
@@ -392,53 +403,109 @@ all_stats_conurbacion_df.sample(10)
 
 # %%
 for table in TABLES:
-    for conurbacion, group in tqdm(limites_urbanos.groupby("CONURBACION")):
+    for conurbacion, group in tqdm(limites_urbanos.groupby("CONURBACION"), desc=table):
+        profile_cols = None
+        all_profiles_per_comuna = []
+
+        # primera pasada: obtenemos todos los perfiles posibles en la
+        # conurbación
+        for comuna, cut in group[["COMUNA", "CUT"]].values:
+            try:
+                conteo_df: pd.DataFrame = pd.read_parquet(
+                    STATS_DATA_PATH / "cruces" / table / f"comuna={cut}.parquet",
+                )[
+                    lambda df, valid_manzents=conurbacion_manzents[(conurbacion, comuna)]: (
+                        df["manzana"].isin(valid_manzents)
+                    )
+                ]
+            except FileNotFoundError:
+                continue
+
+            if profile_cols is None:
+                profile_cols = conteo_df.columns.drop(
+                    ["comuna", "manzana", "conteo"]
+                ).to_list()
+
+            all_profiles_per_comuna.append(conteo_df[profile_cols])
+
+        all_profiles = (
+            pd.concat(all_profiles_per_comuna, ignore_index=True)
+            .drop_duplicates()
+            .reset_index(drop=True)
+        )
+        profile_labels = pd.MultiIndex.from_frame(all_profiles)
+
         conteos_sum = None
 
+        # segunda pasada: calculamos la matriz con los conteos para cada
+        # comuna y sumamos para obtener el total
         for comuna, cut in tqdm(
             group[["COMUNA", "CUT"]].values, leave=False, desc=conurbacion
         ):
-            # obtenemos datos a nivel de manzent (n_vars filas x n_manzent columnas)
+            # obtenemos datos a nivel de manzent
             try:
                 conteo_df: pd.DataFrame = pd.read_parquet(
-                    STATS_DATA_PATH / "cruces" / table / f"cruces_{cut}.parquet",
-                )
+                    STATS_DATA_PATH / "cruces" / table / f"comuna={cut}.parquet",
+                )[
+                    lambda df, valid_manzents=conurbacion_manzents[(conurbacion, comuna)]: (
+                        df["manzana"].isin(valid_manzents)
+                    )
+                ]
             except FileNotFoundError:
                 continue
-            conteo_pivot = (
-                conteo_df.pivot(
-                    index=["var1", "cat1", "var2", "cat2"],
-                    columns="MANZENT",
-                    values="conteo",
+
+            # obtenemos los códigos (asociando cada fila de la tabla con el label correspondiente de su perfil y manzent)
+            profile_codes = profile_labels.get_indexer(
+                pd.MultiIndex.from_frame(conteo_df[profile_cols])
+            )
+            manzent_codes = (
+                conteo_df["manzana"]
+                .astype(
+                    pd.CategoricalDtype(
+                        conurbacion_manzents[(conurbacion, comuna)].astype(int)
+                    )
                 )
-                .reindex(columns=conurbacion_manzents[(conurbacion, comuna)])
-                .fillna(0)
+                .cat.codes
             )
 
-            weights: csr_array = conurbacion_weights[(conurbacion, comuna)]
+            # convertimos la tabla en formato long a una tabla en formato wide
+            # (sparse ya que hay muchos ceros, y si no es sparse utiliza
+            # demasiado espacio) (n_profiles filas x n_manzent columnas)
+            conteo_pivot = sparse.coo_matrix(
+                (conteo_df["conteo"].to_numpy(), (profile_codes, manzent_codes)),
+                shape=(
+                    len(profile_labels),
+                    len(conurbacion_manzents[(conurbacion, comuna)]),
+                ),
+            ).tocsr()
+
+            # recuperamos pesos (n_manzent filas x n_h3 columnas)
+            weights: sparse.csr_array = conurbacion_weights[(conurbacion, comuna)]
 
             # multiplicamos para obtener datos a nivel de celda
-            # (n_vars filas x n_h3 columnas)
-            conteo_h3 = pd.DataFrame(
-                conteo_pivot.values @ weights,
-                index=conteo_pivot.index,
-                columns=conurbacion_hex_ids[(conurbacion, comuna)],
-            )
+            # (n_profiles filas x n_h3 columnas)
+            counts = conteo_pivot @ weights
 
             # sumamos resultados
             if conteos_sum is None:
-                conteos_sum = conteo_h3
+                conteos_sum = counts
             else:
-                conteos_sum = conteos_sum.add(conteo_h3, fill_value=0)
-            del conteo_h3, conteo_df
+                conteos_sum = conteos_sum + counts
+            del counts, conteo_df
 
-        # volvemos a la forma original del dataframe
-        conteos_melted = conteos_sum.reset_index().melt(
-            id_vars=["var1", "cat1", "var2", "cat2"],
-            value_vars=conteos_sum.columns[4:],
-            var_name="hex_id",
-            value_name="conteo",
-        )[["hex_id", "var1", "cat1", "var2", "cat2", "conteo"]]
+        # volvemos a la forma original del dataframe (long) y guardamos
+        rows, cols, vals = sparse.find(conteos_sum)
+        df_melted_no_vars = pd.DataFrame(
+            {
+                "hex_id": pd.Categorical.from_codes(
+                    cols, categories=conurbacion_hex_ids[(conurbacion, comuna)]
+                ),
+                "conteo": vals,
+            }
+        )
+        conteos_melted = df_melted_no_vars.join(
+            profile_labels[rows].to_frame(index=False)
+        )[["hex_id"] + profile_cols + ["conteo"]]
 
         conteos_melted.to_parquet(
             STATS_DATA_PATH

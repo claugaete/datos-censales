@@ -21,6 +21,9 @@ except NameError:
 INTERIM_DATA_PATH = DATA_PATH / "interim"
 PROCESSED_DATA_PATH = DATA_PATH / "processed"
 
+PROCESSED_DATA_PATH.mkdir(exist_ok=True)
+(PROCESSED_DATA_PATH / "manzent_geom").mkdir(exist_ok=True)
+
 # %% [markdown]
 # ## Generación de JSONs intermedios para comunas y conurbaciones
 

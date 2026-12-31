@@ -62,7 +62,7 @@ def download_file(url: str, download_path: Path, chunk_size: int = 8192, **kwarg
         `tqdm.tqdm`.
     """
 
-    download_path.parent.mkdir(exist_ok=True)
+    download_path.parent.resolve().mkdir(parents=True, exist_ok=True)
 
     response = requests.get(url, stream=True)
     try:

@@ -30,6 +30,8 @@ CENSO_DATA_PATH = DATA_PATH / "interim" / "censo"
 MASKS_DATA_PATH = DATA_PATH / "interim" / "masking"
 STATS_DATA_PATH = DATA_PATH / "processed" / "stats"
 
+(STATS_DATA_PATH / "cruces_h3").mkdir(parents=True, exist_ok=True)
+(STATS_DATA_PATH / "cruces_conurbacion").mkdir(parents=True, exist_ok=True)
 for table in TABLES:
     (STATS_DATA_PATH / "cruces_h3" / table).mkdir(exist_ok=True)
     (STATS_DATA_PATH / "cruces_conurbacion" / table).mkdir(exist_ok=True)

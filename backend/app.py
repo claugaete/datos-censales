@@ -202,9 +202,9 @@ def getPlaceData(
     if dataType == "manzent":
         general_data = stats_manzent_grouped.get(place)
         file_path = (
-            STATS_PATH / "cruces" / table / f"cruces_{comunas_cut.loc[place]}.parquet"
+            STATS_PATH / "cruces" / table / f"comuna={comunas_cut.loc[place]}.parquet"
         )
-        index_col = "MANZENT"
+        index_col = "manzana"
     elif dataType == "h3_comuna":
         general_data = stats_h3_grouped.get(place)
         file_path = (

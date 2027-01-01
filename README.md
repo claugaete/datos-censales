@@ -123,14 +123,16 @@ al mapa con la visualización completa, incluyendo la leyenda
 
 Las principales tareas pendientes son:
 
-- Permitir visualizar cruces con una cantidad de variables distinta a 2.
-  Actualmente los datos solamente poseen estos cruces de a pares, pero si se
-  obtiene un dataset que asocie cada perfil individual con su conteo, se
-  podrían realizar cruces con una cantidad indefinida de variables. La
-  aplicación fue parcialmente desarrollada con esto en mente, pero de todas
-  formas se deben realizar cambios en la generación de datos, la lectura de
-  los mismos en el backend, y el formulario del frontend para lograr este
-  cometido.
+- Verificar el correcto funcionamiento de la visualización de cruces con una
+  cantidad de variables distinta a 2. Esta es la adición más reciente, y tiene
+  algunos aspectos que se podrían pulir. El más notorio ocurre cuando uno
+  visualiza los datos de un lugar usando la vista "Porcentaje" y sin filtros.
+  Como esta es la población completa de la comuna, todas las celdas/manzanas
+  deberían indicar un 100% (ya que el 100% de la población de la comuna está
+  considerada dentro del conteo filtrado). Sin embargo, debido a que la
+  población total viene de datos del Censo y la población filtrada (aunque no
+  tenga filtros) se obtiene sumando los perfiles con cruces de variables,
+  estos números no siempre calzan, generando valores distintos a un 100%.
 - Agregar información a las demás secciones de la aplicación (descargas de
   datos en la sección "Descargas", e información general en la sección "Acerca
   de").

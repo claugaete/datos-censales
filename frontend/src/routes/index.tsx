@@ -65,7 +65,6 @@ type PlacesByRegion = Record<string, string[]>;
  * Asocia a cada variable con sus categorías (valores posibles).
  */
 type VariablesList = Record<TableType, Record<string, string[]>>;
-const MAX_FILTERS = 2;
 
 /**
  * Bounding box de un polígono.
@@ -214,12 +213,7 @@ function HomeComponent() {
     const [selectedDataType, setSelectedDataType] = useState(dataType);
     const [selectedView, setSelectedView] = useState(view);
     const [selectedTable, setSelectedTable] = useState(table);
-    const [selectedFilters, setSelectedFilters] = useState<Filter[]>(() =>
-        Array.from(
-            { length: MAX_FILTERS },
-            (_, index) => filters[index] ?? { variable: '', catX: '' },
-        ),
-    );
+    const [selectedFilters, setSelectedFilters] = useState<Filter[]>(() => filters);
 
     const [viewport, setViewport] = useState<MapViewState>({
         latitude: -40,
@@ -349,21 +343,10 @@ function HomeComponent() {
                     setDataAvailable(true);
                 })
                 .catch(({ message }: Error) => {
-                    if (message === 'NoVarCat') {
-                        toast.error('Alguna de las variables seleccionadas no existe');
-                    } else if (message === 'NoData') {
+                    if (message === 'NoData') {
                         toast.error('No se encontraron datos para el lugar');
                     } else if (message === 'NoCat') {
-                        toast.error('Los filtros utilizados son excluyentes');
-                    } else if (message === 'InvalidFilterLength') {
-                        if (filters.length) {
-                            toast.error('El número de filtros es incorrecto');
-                        } else {
-                            toast('Agrega filtros para poder ver información', {
-                                icon: 'ℹ️',
-                                id: 'NoFilters',
-                            });
-                        }
+                        toast.error('Los filtros utilizados no entregaron resultados');
                     } else if (message === 'InvalidFilterContent') {
                         toast.error('Alguno de los filtros es inválido');
                     } else {
@@ -794,7 +777,6 @@ function HomeComponent() {
                             : comunasByRegion
                     }
                     variablesList={variablesList[selectedTable]}
-                    maxFilters={MAX_FILTERS}
                     selectedRegion={selectedRegion}
                     selectedPlace={selectedPlace}
                     selectedDataType={selectedDataType}
@@ -824,6 +806,17 @@ function HomeComponent() {
                             }),
                         );
                     }}
+                    onAddFilter={() =>
+                        setSelectedFilters((filters) => [
+                            ...filters,
+                            { variable: '', catX: '' },
+                        ])
+                    }
+                    onRemoveFilter={(index) =>
+                        setSelectedFilters((filters) =>
+                            filters.filter((_, filterIndex) => filterIndex !== index),
+                        )
+                    }
                     onSubmit={handleFormSubmit}
                 />
             </aside>

@@ -185,17 +185,15 @@ def getPlaceData(
     place: str,
     dataType: Literal["manzent", "h3_comuna", "h3_conurbacion"],
     table: Literal["personas", "hogares", "viviendas"],
-    var1: str,
-    cat1: str,
-    var2: str,
-    cat2: str,
+    vars: list[str],
+    cats: list[str],
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """
     Obtiene los siguientes datos para cada "celda" de una comuna/conurbación
     dada:
 
-    - El conteo de personas para las cuales `var1` toma el valor `cat1` y
-      `var2` toma el valor `cat2`.
+    - El conteo de personas para las cuales cada atributo en `var` toma su
+      valor correspondiente en `cat`.
     - La densidad (superficial) de personas que cumplen la condición anterior.
     - El porcentaje de la población total que representan las personas que
       cumplen la condición.
@@ -204,9 +202,9 @@ def getPlaceData(
     if dataType == "manzent":
         general_data = stats_manzent_grouped.get(place)
         file_path = (
-            STATS_PATH / "cruces" / table / f"cruces_{comunas_cut.loc[place]}.parquet"
+            STATS_PATH / "cruces" / table / f"comuna={comunas_cut.loc[place]}.parquet"
         )
-        index_col = "MANZENT"
+        index_col = "manzana"
     elif dataType == "h3_comuna":
         general_data = stats_h3_grouped.get(place)
         file_path = (
@@ -228,29 +226,28 @@ def getPlaceData(
 
     if not file_path.exists():
         raise HTTPException(404, "NoData")
+    full_file_path = str(STATS_PATH / file_path)
 
-    # damos vuelta variables si es necesario (abortamos si una de las
-    # variables no existe)
-    variables_list = list(variables[table].keys())
-    try:
-        if variables_list.index(var1) > variables_list.index(var2):
-            var1, var2 = var2, var1
-            cat1, cat2 = cat2, cat1
-    except ValueError:
+    # chequeamos si existen todas las columnas de vars
+    con = duckdb.connect()
+    rel = con.execute("SELECT * FROM read_parquet(?) LIMIT 0", [full_file_path])
+    valid_cols = {d[0] for d in rel.description}
+    if set(vars) - valid_cols:
         raise HTTPException(404, "NoVar")
 
-    # leemos los conteos solicitados
+    # generamos query y generamos los conteos solicitados
+    where = f"WHERE {' AND '.join([f'{var} = ?' for var in vars])}" if vars else ""
+    params = [full_file_path] + cats
     count_data = (
         duckdb.connect()
         .execute(
             f"""
             SELECT {index_col}, SUM(conteo) as conteo
-            FROM read_parquet('{STATS_PATH / file_path}')
-            WHERE var1 = ? AND cat1 = ?
-            AND var2 = ? AND cat2 = ?
+            FROM read_parquet(?)
+            {where}
             GROUP BY {index_col}
         """,
-            [var1, cat1, var2, cat2],
+            params,
         )
         .df()
         .set_index(index_col)
@@ -259,7 +256,7 @@ def getPlaceData(
         .fillna(0)
         .astype(float)
     )
-    if len(count_data) == 0:
+    if count_data["conteo"].max() == 0:
         raise HTTPException(404, "NoCat")
 
     count_data["densidad"] = count_data["conteo"] / general_data["area"]
@@ -295,10 +292,8 @@ def getUnivariatePlaceData(
         place,
         dataType,
         table,
-        filters[0].get("var"),
-        filters[0].get("catX"),
-        filters[1].get("var"),
-        filters[1].get("catX"),
+        [f.get("var") for f in filters],
+        [f.get("catX") for f in filters],
     )
 
     all_data = pd.concat([general_data, count_data], axis=1)
@@ -345,20 +340,16 @@ def getBivariatePlaceData(
             place,
             dataType,
             table,
-            filters[0].get("var"),
-            filters[0].get("catX"),
-            filters[1].get("var"),
-            filters[1].get("catX"),
+            [f.get("var") for f in filters],
+            [f.get("catX") for f in filters],
         )
         future_other = executor.submit(
             getPlaceData,
             place,
             dataType,
             table,
-            filters[0].get("var"),
-            filters[0].get("catY") or filters[0].get("catX"),
-            filters[1].get("var"),
-            filters[1].get("catY") or filters[1].get("catX"),
+            [f.get("var") for f in filters],
+            [f.get("catY") or f.get("catX") for f in filters],
         )
 
         general_data, count_data_X = future_count.result()
@@ -390,8 +381,6 @@ def getFiltersFromRequest(filterStrings: list[str]) -> list[Filter]:
     """
     Obtiene los filtros requeridos por una consulta de datos.
     """
-    if len(filterStrings) != 2:
-        raise HTTPException(400, "InvalidFilterLength")
 
     parsed_filters = []
     for filter_string in filterStrings:
